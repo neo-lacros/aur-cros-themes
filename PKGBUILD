@@ -10,7 +10,7 @@ url='https://github.com/neo-lacros/cros-themes'
 license=('BSD-3-Clause')
 makedepends=('python' 'git')
 source=(
-  'cros-themes::git+https://github.com/neo-lacros/cros-themes.git#tag=v${pkgver}'
+  "cros-themes::git+https://github.com/neo-lacros/cros-themes.git#tag=v${pkgver}"
   'cros-adapta::git+https://chromium.googlesource.com/chromiumos/third_party/cros-adapta#branch=master'
 )
 sha256sums=('SKIP'
