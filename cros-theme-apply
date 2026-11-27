@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""
+cros-theme-apply - Apply or self-test CrosJelly ChromeOS themes.
+"""
+from __future__ import annotations
+
+import argparse
+import configparser
+import os
+import re
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+THEMES = ["CrosJelly-Light", "CrosJelly-Dark"]
+QT_ROLES = 21
+
+
+def ok(msg: str) -> None:
+    print(f"OK: {msg}")
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL: {msg}")
+
+
+def check_gtk2(root: Path) -> list[str]:
+    errs: list[str] = []
+    for t in THEMES:
+        p = root / "share/themes" / t / "gtk-2.0" / "gtkrc"
+        if not p.exists():
+            errs.append(f"missing {p}")
+            continue
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        # basic gtkrc syntax checks
+        if txt.count("{") != txt.count("}"):
+            errs.append(f"{p}: unbalanced braces")
+        if txt.count('"') % 2 != 0:
+            errs.append(f"{p}: unbalanced quotes")
+        for k in ["gtk-color-scheme", "bg_color", "selected_bg_color"]:
+            if k not in txt:
+                errs.append(f"{p}: missing {k}")
+        if "style " not in txt and 'class "*"' not in txt:
+            errs.append(f"{p}: missing style/class definitions")
+    return errs
+
+
+def check_gtk_css(root: Path, ver: str) -> list[str]:
+    errs: list[str] = []
+    for t in THEMES:
+        for fn in ["gtk.css", "gtk-dark.css"]:
+            p = root / "share/themes" / t / ver / fn
+            if not p.exists():
+                errs.append(f"missing {p}")
+                continue
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            if txt.count("{") != txt.count("}"):
+                errs.append(f"{p}: brace imbalance")
+            if "@define-color" not in txt:
+                errs.append(f"{p}: missing @define-color")
+    return errs
+
+
+def check_qt(root: Path) -> list[str]:
+    errs: list[str] = []
+    for ver in ["qt5ct", "qt6ct"]:
+        for t in THEMES:
+            p = root / "share" / ver / "colors" / f"{t}.conf"
+            if not p.exists():
+                errs.append(f"missing {p}")
+                continue
+            cp = configparser.ConfigParser(strict=False)
+            cp.read(p)
+            if "ColorScheme" not in cp:
+                errs.append(f"{p}: missing [ColorScheme]")
+            else:
+                for k in ["active_colors", "inactive_colors", "disabled_colors"]:
+                    if k not in cp["ColorScheme"]:
+                        errs.append(f"{p}: missing {k}")
+                        continue
+                    vals = [v.strip() for v in cp["ColorScheme"][k].split(",") if v.strip()]
+                    if len(vals) != QT_ROLES:
+                        errs.append(f"{p}: {k} has {len(vals)} roles, expected {QT_ROLES}")
+                    for v in vals:
+                        if not re.fullmatch(r"#[0-9a-fA-F]{8}", v):
+                            errs.append(f"{p}: bad color {v} in {k}")
+            slug = "cros-jelly-light" if "Light" in t else "cros-jelly-dark"
+            q = root / "share" / ver / "qss" / f"{slug}.qss"
+            if not q.exists():
+                errs.append(f"missing {q}")
+                continue
+            qt = q.read_text(encoding="utf-8", errors="replace")
+            if qt.count("{") != qt.count("}"):
+                errs.append(f"{q}: brace imbalance")
+    return errs
+
+
+def check_kvantum(root: Path) -> list[str]:
+    errs: list[str] = []
+    for t in THEMES:
+        d = root / "share/Kvantum" / t
+        kv = d / f"{t}.kvconfig"
+        svg = d / f"{t}.svg"
+        if not kv.exists():
+            errs.append(f"missing {kv}")
+        else:
+            cp = configparser.ConfigParser(strict=False)
+            cp.read(kv)
+            if "GeneralColors" not in cp:
+                errs.append(f"{kv}: missing [GeneralColors]")
+        if not svg.exists():
+            errs.append(f"missing {svg}")
+        else:
+            try:
+                ET.parse(svg)
+            except Exception as e:
+                errs.append(f"{svg}: invalid xml: {e}")
+    return errs
+
+
+def check_kde(root: Path) -> list[str]:
+    errs: list[str] = []
+    for n in ["CrosJellyLight.colors", "CrosJellyDark.colors"]:
+        p = root / "share/color-schemes" / n
+        if not p.exists():
+            errs.append(f"missing {p}")
+            continue
+        cp = configparser.ConfigParser(strict=False)
+        cp.read(p)
+        for sec in ["General", "Colors:Window", "Colors:View", "Colors:Button", "Colors:Selection", "Colors:Tooltip", "Colors:Complementary", "WM"]:
+            if sec not in cp:
+                errs.append(f"{p}: missing [{sec}]")
+    return errs
+
+
+def check_crosadapta(root: Path) -> list[str]:
+    p = root / "share/themes/CrosAdapta/index.theme"
+    if p.exists():
+        return []
+    # also check common system location if root is not /usr
+    sys_p = Path("/usr/share/themes/CrosAdapta/index.theme")
+    if sys_p.exists():
+        return []
+    return [f"missing CrosAdapta: {p}"]
+
+
+def normalize_root(root: Path) -> Path:
+    # Accept /usr, /usr/share, or an out dir containing share/
+    if (root / "share/themes").exists() or (root / "share/qt5ct").exists():
+        return root
+    if root.name == "share" and (root / "themes").exists():
+        return root.parent
+    if (root / "usr/share/themes").exists():
+        return root / "usr"
+    return root
+
+
+def self_test(root: Path) -> int:
+    root = normalize_root(root)
+    errs: list[str] = []
+    errs += check_gtk2(root)
+    errs += check_gtk_css(root, "gtk-3.0")
+    errs += check_gtk_css(root, "gtk-4.0")
+    errs += check_qt(root)
+    errs += check_kvantum(root)
+    errs += check_kde(root)
+    errs += check_crosadapta(root)
+    if errs:
+        for e in errs:
+            fail(e)
+        print(f"SELF-TEST FAILED: {len(errs)} errors")
+        return 1
+    ok("GTK2 gtkrc syntax")
+    ok("GTK3/GTK4 @define-color & brace balance")
+    ok("Qt5/Qt6 21-role palettes & QSS brace balance")
+    ok("Kvantum SVG XML + kvconfig INI parse")
+    ok("KDE .colors INI parse")
+    ok("CrosAdapta installation")
+    print("SELF-TEST PASSED")
+    return 0
+
+
+def write_ini(path: Path, section: str, updates: dict[str, str], dry_run: bool) -> None:
+    print(f"{'DRY-RUN' if dry_run else 'APPLY'} ini {path} [{section}] {updates}")
+    if dry_run:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cp = configparser.ConfigParser(strict=False)
+    cp.optionxform = str  # preserve case
+    if path.exists():
+        cp.read(path)
+    if section not in cp:
+        cp[section] = {}
+    for k, v in updates.items():
+        cp[section][k] = v
+    with path.open("w", encoding="utf-8") as f:
+        cp.write(f)
+
+
+def apply_mode(mode: str, toolkit: str, root: Path, dry_run: bool) -> int:
+    theme = "CrosJelly-Dark" if mode == "dark" else "CrosJelly-Light"
+    icon = "CrosIcons-Dark" if mode == "dark" else "CrosIcons"
+    home = Path.home()
+    prefer_dark = "1" if mode == "dark" else "0"
+
+    if toolkit in ("all", "gtk"):
+        for ver in ["gtk-3.0", "gtk-4.0"]:
+            cfg = home / ".config" / ver / "settings.ini"
+            write_ini(cfg, "Settings", {
+                "gtk-theme-name": theme,
+                "gtk-application-prefer-dark-theme": prefer_dark,
+                "gtk-icon-theme-name": icon,
+            }, dry_run)
+        # best-effort gsettings
+        if shutil.which("gsettings"):
+            cmds = [
+                ["gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", theme],
+                ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", icon],
+                ["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "prefer-dark" if mode == "dark" else "prefer-light"],
+            ]
+            for cmd in cmds:
+                print(f"{'DRY-RUN' if dry_run else 'APPLY'} {' '.join(cmd)}")
+                if not dry_run:
+                    subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            print("INFO: gsettings not found, skipped")
+
+    if toolkit in ("all", "qt"):
+        slug = "cros-jelly-dark" if mode == "dark" else "cros-jelly-light"
+        for ver in ["qt5ct", "qt6ct"]:
+            cfg = home / ".config" / ver / f"{ver}.conf"
+            write_ini(cfg, "Appearance", {
+                "color_scheme_path": str(root / "share" / ver / "colors" / f"{theme}.conf"),
+                "custom_palette": "true",
+                "style": "Fusion",
+            }, dry_run)
+            qss_path = root / "share" / ver / "qss" / f"{slug}.qss"
+            print(f"{'DRY-RUN' if dry_run else 'APPLY'} qss {ver}: {qss_path}")
+        # Kvantum env hint
+        kv_conf_dir = home / ".config" / "Kvantum"
+        write_ini(kv_conf_dir / "kvantum.kvconfig", "General", {"theme": theme}, dry_run)
+        env_file = home / ".config" / "environment.d" / "cros-theme.conf"
+        env_lines = [
+            "QT_QPA_PLATFORMTHEME=qt5ct",
+            f"QT_STYLE_OVERRIDE={'kvantum' if shutil.which('kvantummanager') or (root / 'share/Kvantum').exists() else 'Fusion'}",
+        ]
+        print(f"{'DRY-RUN' if dry_run else 'APPLY'} env {env_file}")
+        if not dry_run:
+            env_file.parent.mkdir(parents=True, exist_ok=True)
+            env_file.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+
+    if toolkit in ("all", "icons"):
+        print(f"{'DRY-RUN' if dry_run else 'APPLY'} icons: {icon}")
+        if toolkit == "icons" and shutil.which("gsettings"):
+            cmd = ["gsettings", "set", "org.gnome.desktop.interface", "icon-theme", icon]
+            print(f"{'DRY-RUN' if dry_run else 'APPLY'} {' '.join(cmd)}")
+            if not dry_run:
+                subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Apply or self-test CrosJelly themes")
+    ap.add_argument("--mode", choices=["light", "dark"], default="light")
+    ap.add_argument("--toolkit", choices=["all", "gtk", "qt", "icons"], default="all")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--root", default="/usr", help="Root or output dir containing share/")
+    ap.add_argument("--base", default=None, help=argparse.SUPPRESS)  # compat
+    args = ap.parse_args()
+    root = Path(args.base if args.base else args.root)
+    if args.self_test:
+        return self_test(root)
+    return apply_mode(args.mode, args.toolkit, root, args.dry_run)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

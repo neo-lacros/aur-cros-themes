@@ -1,0 +1,26 @@
+pkgbase = cros-themes
+	pkgdesc = ChromeOS Jelly themes for GTK and Qt
+	pkgver = 1.0.0
+	pkgrel = 2
+	url = https://github.com/neo-lacros/cros-themes
+	arch = any
+	license = BSD-3-Clause
+	makedepends = python
+	makedepends = git
+	source = cros-themes::git+https://github.com/neo-lacros/cros-themes.git#tag=v${pkgver}
+	source = cros-adapta::git+https://chromium.googlesource.com/chromiumos/third_party/cros-adapta#branch=master
+	sha256sums = SKIP
+	sha256sums = SKIP
+
+pkgname = cros-gtk-theme
+	pkgdesc = ChromeOS Jelly GTK2/3/4 themes and authentic CrosAdapta
+	depends = gtk3
+	depends = gtk4
+	optdepends = gtk-engine-murrine: GTK2 theme rendering
+
+pkgname = cros-qt-theme
+	pkgdesc = ChromeOS Jelly Qt5/Qt6 themes, Kvantum, KDE color schemes, and cros-theme-apply
+	depends = python
+	optdepends = qt5ct: Qt5 theme application
+	optdepends = qt6ct: Qt6 theme application
+	optdepends = kvantum: Kvantum theme engine
